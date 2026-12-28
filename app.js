@@ -1086,7 +1086,7 @@ function renderFeedList() {
       '<div class="sp-name">' + esc(cap(s.common_name)) + '</div>' +
       '<div class="sp-sci"><i>' + esc(s.sci) + '</i></div>' +
       (s.location ? '<div class="sp-meta">📍 ' + esc(s.location) + '</div>' : '') +
-      (s.photo_url ? '<div class="feed-photo"><img src="' + esc(s.photo_url) + '" alt="Foto de ' + esc(s.common_name) + '" loading="lazy"></div>' : '') +
+      (s.photo_url ? '<div class="feed-photo" data-post="' + s.id + '"><img src="' + esc(s.photo_url) + '" alt="Foto de ' + esc(s.common_name) + '" loading="lazy"></div>' : '') +
       (s.notes ? '<p>' + esc(s.notes) + '</p>' : '') +
       '<div class="feed-actions">' +
         '<button type="button" class="act-btn' + (s._likedByMe ? ' liked' : '') + '" data-like="' + s.id + '">♥ ' + s._likeCount + '</button>' +
@@ -1104,6 +1104,7 @@ function renderFeedList() {
     if (item) openFeedMap(item);
   }));
   $$('#feedList [data-report]').forEach((b) => b.addEventListener('click', () => reportSighting(b.dataset.report)));
+  $$('#feedList [data-post]').forEach((el) => el.addEventListener('click', () => openPost(el.dataset.post)));
   $$('#feedList [data-author]').forEach((el) => el.addEventListener('click', () => openUserProfile(el.dataset.author)));
 }
 
@@ -1170,32 +1171,332 @@ async function openComments(sightingId) {
   }
 }
 
-async function loadComments(sightingId) {
+// Busca os comentários de uma publicação (o modal e a página do post
+// usam a mesma busca).
+async function fetchComments(sightingId) {
   const { data, error } = await sb.from('comments')
     .select('*, author:profiles!comments_user_id_profiles_fkey(display_name, handle, avatar_url)')
     .eq('sighting_id', sightingId).order('created_at', { ascending: true });
+  return { data: data || [], error };
+}
+// Uma linha de comentário. `ownerId` é o dono da publicação: ele e o
+// próprio autor do comentário podem excluir.
+function commentRowHTML(c, ownerId) {
+  const mine = cloudUser && c.user_id === cloudUser.id;
+  const owner = cloudUser && ownerId === cloudUser.id;
+  return '<div class="comment-row">' +
+    '<div class="feed-avatar" style="width:32px;height:32px;flex-basis:32px;font-size:15px">' + (c.author && c.author.avatar_url ? '<img src="' + esc(c.author.avatar_url) + '" alt="">' : '🐦') + '</div>' +
+    '<div class="comment-body"><b>' + esc(authorName(c)) + '</b> <span class="muted">' + esc(fmtDateTime(c.created_at)) + '</span><br>' + esc(c.body) +
+    ((mine || owner) ? ' <button type="button" class="btn btn-danger btn-sm" data-del-comment="' + c.id + '">Excluir</button>' : '') +
+    '</div></div>';
+}
+
+async function loadComments(sightingId) {
+  const { data, error } = await fetchComments(sightingId);
   const box = $('#commentsList');
   if (!box) return;
   if (error) { box.innerHTML = '<p class="muted">Não consegui carregar os comentários.</p>'; console.error('[supabase] comentários:', error); return; }
-  if (!data || !data.length) { box.innerHTML = '<p class="muted">Nenhum comentário ainda.</p>'; return; }
-  box.innerHTML = data.map((c) => {
-    const mine = cloudUser && c.user_id === cloudUser.id;
-    const item = feedItems.find((s) => s.id === sightingId);
-    const owner = item && cloudUser && item.user_id === cloudUser.id;
-    return '<div class="comment-row">' +
-      '<div class="feed-avatar" style="width:32px;height:32px;flex-basis:32px;font-size:15px">' + (c.author && c.author.avatar_url ? '<img src="' + esc(c.author.avatar_url) + '" alt="">' : '🐦') + '</div>' +
-      '<div class="comment-body"><b>' + esc(authorName(c)) + '</b> <span class="muted">' + esc(fmtDateTime(c.created_at)) + '</span><br>' + esc(c.body) +
-      ((mine || owner) ? ' <button type="button" class="btn btn-danger btn-sm" data-del-comment="' + c.id + '">Excluir</button>' : '') +
-      '</div></div>';
-  }).join('');
+  if (!data.length) { box.innerHTML = '<p class="muted">Nenhum comentário ainda.</p>'; return; }
+  const item = feedItems.find((s) => s.id === sightingId);
+  box.innerHTML = data.map((c) => commentRowHTML(c, item ? item.user_id : null)).join('');
   $$('#commentsList [data-del-comment]').forEach((b) => b.addEventListener('click', async () => {
-    const { error } = await sb.from('comments').delete().eq('id', b.dataset.delComment);
-    if (error) { toastErr('Não consegui excluir o comentário', error); return; }
-    const item = feedItems.find((s) => s.id === sightingId);
+    const { error: delErr } = await sb.from('comments').delete().eq('id', b.dataset.delComment);
+    if (delErr) { toastErr('Não consegui excluir o comentário', delErr); return; }
     if (item) item._commentCount = Math.max(0, item._commentCount - 1);
     await loadComments(sightingId);
     renderFeedList();
   }));
+}
+
+/* ---------------- página da publicação ---------------- */
+// A página do post abre só dentro do app, ao clicar na foto — sem link
+// compartilhável e sem leitura de hash (decisão do Vinícius, 28/12).
+let currentPost = null;
+let postReturnTo = 'feed';
+
+function currentScreenName() {
+  const active = document.querySelector('.screen.active');
+  return active ? active.id.replace('screen-', '') : 'feed';
+}
+
+// Abre a página de uma publicação pública. Usa o item do feed quando ele
+// já está carregado; senão busca a publicação na nuvem (mesmo join de
+// autor do feed) com as contagens de curtidas e comentários.
+async function openPost(id) {
+  if (!sb) { toast('Sem conexão com o servidor.'); return; }
+  postReturnTo = currentScreenName();
+  let item = feedItems.find((s) => s.id === id) || null;
+  if (!item) {
+    const { data, error } = await sb.from('sightings')
+      .select('*, author:profiles!sightings_user_id_profiles_fkey(display_name, handle, avatar_url)')
+      .eq('id', id).eq('is_public', true).maybeSingle();
+    if (error || !data) { toast('Publicação não encontrada ou não está pública.'); return; }
+    item = data;
+    const [lr, cr] = await Promise.all([
+      sb.from('likes').select('sighting_id, user_id').eq('sighting_id', id),
+      sb.from('comments').select('sighting_id').eq('sighting_id', id)
+    ]);
+    const likes = (lr && lr.data) || [];
+    item._likeCount = likes.length;
+    item._likedByMe = !!(cloudUser && likes.some((l) => l.user_id === cloudUser.id));
+    item._commentCount = ((cr && cr.data) || []).length;
+  }
+  currentPost = item;
+  renderPost(item);
+  showScreen('post');
+}
+
+// Data do post: a do avistamento (sighted_on), não a da postagem. Sem
+// sighted_on, mostra que a data não foi informada — sem inventar valor.
+function postDateLine(item) {
+  if (item.sighted_on) return '📅 Avistado em ' + esc(fmtDate(item.sighted_on));
+  return '📅 Data do avistamento não informada';
+}
+function postCopyright(item) {
+  const h = authorHandle(item);
+  return h ? '© ' + h : '© ' + authorName(item);
+}
+
+function renderPost(item) {
+  const a = item.author || {};
+  const isMine = cloudUser && item.user_id === cloudUser.id;
+  $('#postContent').innerHTML =
+    '<div class="btn-row" style="margin-bottom:12px">' +
+      '<button type="button" class="btn btn-outline btn-sm" id="postBackBtn">← Voltar</button>' +
+    '</div>' +
+    '<article class="feed-item">' +
+      '<div class="feed-head" data-author="' + item.user_id + '">' +
+        '<div class="feed-avatar">' + (a.avatar_url ? '<img src="' + esc(a.avatar_url) + '" alt="">' : '🐦') + '</div>' +
+        '<div class="feed-who"><b>' + esc(authorName(item)) + '</b><span>' + esc(authorHandle(item)) + '</span></div>' +
+        (isMine ? '<span class="badge b-reg">seu</span>' : '') +
+      '</div>' +
+      (item.photo_url ? '<div class="post-photo"><img src="' + esc(item.photo_url) + '" alt="Foto de ' + esc(item.common_name) + '"></div>' : '') +
+      '<p class="post-copy">' + esc(postCopyright(item)) + '</p>' +
+      '<div class="sp-name" style="margin-top:8px">' + esc(cap(item.common_name)) + '</div>' +
+      '<div class="sp-sci"><i>' + esc(item.sci) + '</i></div>' +
+      (item.location ? '<div class="sp-meta">📍 ' + esc(item.location) + '</div>' : '') +
+      '<div class="sp-meta">' + postDateLine(item) + '</div>' +
+      (item.notes ? '<p>' + esc(item.notes) + '</p>' : '') +
+      '<div class="feed-actions">' +
+        '<button type="button" class="act-btn' + (item._likedByMe ? ' liked' : '') + '" id="postLikeBtn">♥ ' + (item._likeCount || 0) + '</button>' +
+        '<button type="button" class="act-btn" id="postCommentsBtn">💬 ' + (item._commentCount || 0) + '</button>' +
+        ((item.lat != null && item.lng != null) ? '<button type="button" class="act-btn" id="postMapBtn">🗺️ Ver no mapa</button>' : '') +
+        (!isMine ? '<button type="button" class="act-btn" id="postReportBtn">⚠️ Denunciar</button>' : '') +
+      '</div>' +
+      '<div class="btn-row" style="margin-top:12px">' +
+        '<button type="button" class="btn btn-outline btn-sm" id="postBannerBtn">⬇️ Baixar banner</button>' +
+      '</div>' +
+      '<h3 style="margin:18px 0 4px">Comentários</h3>' +
+      '<div id="postCommentsList"><p class="muted">Carregando…</p></div>' +
+      (cloudUser
+        ? '<div class="search-row" style="margin-top:12px"><input type="text" id="postCommentInput" placeholder="Escrever um comentário…" maxlength="500"><button type="button" class="btn btn-primary btn-sm" id="postCommentSendBtn">Enviar</button></div>'
+        : '<p class="muted">Entre com sua conta para comentar.</p><div class="btn-row"><button type="button" class="btn btn-outline btn-sm" id="postLoginBtn">Entrar para comentar</button></div>') +
+    '</article>';
+  $('#postBackBtn').addEventListener('click', () => showScreen(postReturnTo));
+  const head = $('#postContent [data-author]');
+  if (head) head.addEventListener('click', () => openUserProfile(item.user_id));
+  $('#postLikeBtn').addEventListener('click', (e) => togglePostLike(item, e.currentTarget));
+  $('#postCommentsBtn').addEventListener('click', () => {
+    const inp = $('#postCommentInput');
+    if (inp) { inp.focus(); inp.scrollIntoView({ block: 'center' }); }
+    else { const box = $('#postCommentsList'); if (box) box.scrollIntoView({ block: 'center' }); }
+  });
+  const mapBtn = $('#postMapBtn');
+  if (mapBtn) mapBtn.addEventListener('click', () => openFeedMap(item));
+  const repBtn = $('#postReportBtn');
+  if (repBtn) repBtn.addEventListener('click', () => reportSighting(item.id));
+  $('#postBannerBtn').addEventListener('click', (e) => downloadPostBanner(item, e.currentTarget));
+  const loginBtn = $('#postLoginBtn');
+  if (loginBtn) loginBtn.addEventListener('click', () => showScreen('auth'));
+  bindPostCommentForm(item);
+  loadPostComments(item);
+}
+
+// Comentários inline na página do post (mesma busca do modal).
+async function loadPostComments(item) {
+  const box = $('#postCommentsList');
+  if (!box) return;
+  const { data, error } = await fetchComments(item.id);
+  if (error) { box.innerHTML = '<p class="muted">Não consegui carregar os comentários.</p>'; console.error('[supabase] comentários:', error); return; }
+  if (!data.length) { box.innerHTML = '<p class="muted">Nenhum comentário ainda.</p>'; return; }
+  box.innerHTML = data.map((c) => commentRowHTML(c, item.user_id)).join('');
+  $$('#postCommentsList [data-del-comment]').forEach((b) => b.addEventListener('click', async () => {
+    const { error: delErr } = await sb.from('comments').delete().eq('id', b.dataset.delComment);
+    if (delErr) { toastErr('Não consegui excluir o comentário', delErr); return; }
+    item._commentCount = Math.max(0, (item._commentCount || 0) - 1);
+    updatePostCommentCount(item);
+    await loadPostComments(item);
+    const inFeed = feedItems.find((s) => s.id === item.id);
+    if (inFeed) renderFeedList();
+  }));
+}
+function updatePostCommentCount(item) {
+  const b = $('#postCommentsBtn');
+  if (b) b.textContent = '💬 ' + (item._commentCount || 0);
+}
+function bindPostCommentForm(item) {
+  const send = $('#postCommentSendBtn');
+  if (!send) return;
+  const doSend = async () => {
+    const input = $('#postCommentInput');
+    if (!input) return;
+    const body = input.value.trim();
+    if (!body) return;
+    const { error } = await sb.from('comments').insert({ sighting_id: item.id, user_id: cloudUser.id, body });
+    if (error) { toastErr('Não consegui comentar', error); return; }
+    item._commentCount = (item._commentCount || 0) + 1;
+    input.value = '';
+    await loadPostComments(item);
+    const inFeed = feedItems.find((s) => s.id === item.id);
+    if (inFeed) renderFeedList();
+    updatePostCommentCount(item);
+  };
+  send.addEventListener('click', doSend);
+  $('#postCommentInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doSend(); } });
+}
+
+// Curtir na página do post: igual ao feed, mas atualiza o botão daqui e
+// mantém o feed sincronizado quando o item está nele.
+async function togglePostLike(item, btn) {
+  if (!cloudUser) { toast('Entre com sua conta para curtir.'); showScreen('auth'); return; }
+  if (!sb) return;
+  btn.disabled = true;
+  if (item._likedByMe) {
+    const { error } = await sb.from('likes').delete().eq('user_id', cloudUser.id).eq('sighting_id', item.id);
+    if (error) { toastErr('Não consegui descurtir', error); btn.disabled = false; return; }
+    item._likedByMe = false;
+    item._likeCount = Math.max(0, (item._likeCount || 0) - 1);
+  } else {
+    const { error } = await sb.from('likes').insert({ user_id: cloudUser.id, sighting_id: item.id });
+    if (error) { toastErr('Não consegui curtir', error); btn.disabled = false; return; }
+    item._likedByMe = true;
+    item._likeCount = (item._likeCount || 0) + 1;
+  }
+  btn.disabled = false;
+  btn.classList.toggle('liked', item._likedByMe);
+  btn.textContent = '♥ ' + item._likeCount;
+  const inFeed = feedItems.find((s) => s.id === item.id);
+  if (inFeed) renderFeedList();
+}
+
+/* ---------------- banner quadrado (1080×1080) ---------------- */
+function bannerSlug(name) {
+  const slug = norm(name || 'ave').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || 'ave';
+}
+// Quebra um texto em até `maxLines` linhas dentro de `maxWidth`.
+function wrapTextLines(ctx, text, maxWidth, maxLines) {
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, maxLines);
+}
+function loadBannerImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('img'));
+    img.src = url;
+  });
+}
+// Desenha o banner num canvas 1080×1080: foto em destaque (cover, corte
+// centralizado) e, abaixo, a faixa com as informações. Sem foto, o fundo
+// é o verde do app e só vai o bloco de informações.
+function drawBanner(canvas, item, img) {
+  const W = 1080, H = 1080, PHOTO_H = 720, PAD = 64;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  if (img) {
+    ctx.fillStyle = '#1b5e20';
+    ctx.fillRect(0, 0, W, H);
+    const scale = Math.max(W / img.width, PHOTO_H / img.height);
+    const dw = img.width * scale, dh = img.height * scale;
+    ctx.drawImage(img, (W - dw) / 2, (PHOTO_H - dh) / 2, dw, dh);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, PHOTO_H, W, H - PHOTO_H);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#1b5e20');
+    g.addColorStop(1, '#558b2f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '160px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🐦', W / 2, 330);
+  }
+  const dark = !img; // sem foto: texto claro sobre o verde
+  const ink = dark ? '#ffffff' : '#1c2b1f';
+  const muted = dark ? 'rgba(255,255,255,.85)' : '#5f7263';
+  const green = dark ? '#ffffff' : '#1b5e20';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  // Linhas do bloco de informações (espécie, científico, localização).
+  ctx.font = '700 62px sans-serif';
+  const nameLines = wrapTextLines(ctx, cap(item.common_name || 'Ave'), W - PAD * 2, 2);
+  ctx.font = 'italic 40px sans-serif';
+  const sciLines = wrapTextLines(ctx, item.sci || '', W - PAD * 2, 1);
+  ctx.font = '38px sans-serif';
+  const locLines = item.location ? wrapTextLines(ctx, '📍 ' + item.location, W - PAD * 2, 1) : [];
+  const blockH = nameLines.length * 74 + sciLines.length * 56 + locLines.length * 52;
+  const availTop = img ? PHOTO_H : 0;
+  const availBottom = H - 90;
+  let y = availTop + Math.max(0, (availBottom - availTop - blockH) / 2) + 48;
+  ctx.fillStyle = green;
+  ctx.font = '700 62px sans-serif';
+  for (const ln of nameLines) { ctx.fillText(ln, PAD, y); y += 74; }
+  ctx.fillStyle = muted;
+  ctx.font = 'italic 40px sans-serif';
+  for (const ln of sciLines) { ctx.fillText(ln, PAD, y); y += 56; }
+  ctx.fillStyle = ink;
+  ctx.font = '38px sans-serif';
+  for (const ln of locLines) { ctx.fillText(ln, PAD, y); y += 52; }
+  // Rodapé: © @fotógrafo à esquerda, By Passarim à direita.
+  ctx.font = '34px sans-serif';
+  ctx.fillStyle = muted;
+  ctx.fillText(postCopyright(item), PAD, H - 56);
+  ctx.fillStyle = green;
+  ctx.font = '700 34px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('By Passarim', W - PAD, H - 56);
+  return true;
+}
+async function downloadPostBanner(item, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Gerando banner…'; }
+  try {
+    let img = null;
+    if (item.photo_url) {
+      try { img = await loadBannerImage(item.photo_url); }
+      catch (e) {
+        toast('Não consegui carregar a foto para o banner. Verifique a conexão e tente de novo.');
+        return;
+      }
+    }
+    const canvas = document.createElement('canvas');
+    if (!drawBanner(canvas, item, img)) {
+      toast('Não consegui gerar o banner neste aparelho.');
+      return;
+    }
+    canvas.toBlob((blob) => {
+      if (!blob) { toast('Não consegui gerar o banner. Tente de novo.'); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'passarim-' + bannerSlug(item.common_name) + '.png';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast('Banner baixado.');
+    }, 'image/png');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ Baixar banner'; }
+  }
 }
 
 /* ---------------- buscar observadores, seguir, bloquear ---------------- */
@@ -1297,7 +1598,7 @@ async function openUserProfile(uid) {
     (!isMe && cloudUser ? '<div class="btn-row"><button type="button" class="btn ' + (following ? 'btn-ghost' : 'btn-primary') + ' btn-sm" id="upFollowBtn">' + (following ? 'Seguindo ✓' : 'Seguir') + '</button>' +
     '<button type="button" class="btn btn-danger btn-sm" id="upBlockBtn">Bloquear</button></div>' : '') +
     (pubs.length
-      ? pubs.map((p) => '<div class="rec-row"><div class="rec-thumb">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" alt="">' : '🐦') + '</div><div class="rec-body"><b>' + esc(cap(p.common_name)) + '</b><br><span class="muted"><i>' + esc(p.sci) + '</i> • ' + esc(fmtDate(p.sighted_on)) + (p.location ? ' • 📍 ' + esc(p.location) : '') + '</span></div></div>').join('')
+      ? pubs.map((p) => '<div class="rec-row" data-post="' + p.id + '"><div class="rec-thumb">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" alt="">' : '🐦') + '</div><div class="rec-body"><b>' + esc(cap(p.common_name)) + '</b><br><span class="muted"><i>' + esc(p.sci) + '</i> • ' + esc(fmtDate(p.sighted_on)) + (p.location ? ' • 📍 ' + esc(p.location) : '') + '</span></div></div>').join('')
       : '<p class="muted">Nenhuma publicação pública.</p>')
   );
   const fb = $('#upFollowBtn');
@@ -1318,6 +1619,7 @@ async function openUserProfile(uid) {
     toast('Perfil bloqueado.');
     if ($('#screen-feed').classList.contains('active')) renderFeed(true);
   });
+  $$('#modalBody [data-post]').forEach((el) => el.addEventListener('click', () => { closeModal(); openPost(el.dataset.post); }));
 }
 
 /* ---------------- perfil & conta ---------------- */
@@ -1380,8 +1682,9 @@ async function renderProfileView() {
   // photo_url) — o formato local (name, date, photoId) só existe em records.
   const pubs = cloudMode ? cloudList.filter((r) => r.is_public).sort((a, b) => String(b.sighted_on || '').localeCompare(String(a.sighted_on || ''))).slice(0, 20) : [];
   $('#pfPublicList').innerHTML = pubs.length
-    ? pubs.map((p) => '<div class="rec-row"><div class="rec-thumb">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" alt="">' : '🐦') + '</div><div class="rec-body"><b>' + esc(cap(p.common_name)) + '</b><br><span class="muted"><i>' + esc(p.sci) + '</i> • ' + esc(fmtDate(p.sighted_on)) + (p.location ? ' • 📍 ' + esc(p.location) : '') + '</span></div></div>').join('')
+    ? pubs.map((p) => '<div class="rec-row" data-post="' + p.id + '"><div class="rec-thumb">' + (p.photo_url ? '<img src="' + esc(p.photo_url) + '" alt="">' : '🐦') + '</div><div class="rec-body"><b>' + esc(cap(p.common_name)) + '</b><br><span class="muted"><i>' + esc(p.sci) + '</i> • ' + esc(fmtDate(p.sighted_on)) + (p.location ? ' • 📍 ' + esc(p.location) : '') + '</span></div></div>').join('')
     : '<p class="muted">Nenhum registro público ainda.</p>';
+  $$('#pfPublicList [data-post]').forEach((el) => el.addEventListener('click', () => openPost(el.dataset.post)));
 }
 $('#goConfigBtn').addEventListener('click', () => showScreen('auth'));
 $('#configBtn').addEventListener('click', () => showScreen('config'));

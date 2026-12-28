@@ -246,8 +246,12 @@ nav{
 .feed-who{flex:1; min-width:0}
 .feed-who b{font-size:14.5px; display:block}
 .feed-who span{color:var(--muted); font-size:12.5px}
-.feed-photo{border-radius:12px; overflow:hidden; margin:8px 0}
+.feed-photo{border-radius:12px; overflow:hidden; margin:8px 0; cursor:pointer}
 .feed-photo img{width:100%; display:block; max-height:340px; object-fit:cover}
+.post-photo{border-radius:12px; overflow:hidden; margin:8px 0}
+.post-photo img{width:100%; display:block}
+.post-copy{font-size:13.5px; color:var(--muted); margin:6px 0 0}
+.rec-row[data-post]{cursor:pointer}
 .feed-actions{display:flex; gap:6px; margin-top:8px}
 .act-btn{
   border:1.5px solid var(--line); background:#fff; border-radius:999px; padding:7px 13px;
@@ -387,6 +391,11 @@ nav{
       <p><b>Nada por aqui ainda.</b><br><span id="feedEmptyText">Siga outros observadores ou publique um registro para o feed ganhar vida.</span></p>
     </div>
     <button type="button" class="btn btn-outline load-more" id="feedMoreBtn" style="display:none">Carregar mais</button>
+  </section>
+
+  <!-- ============ PUBLICAÇÃO (página do post) ============ -->
+  <section id="screen-post" class="screen">
+    <div id="postContent"></div>
   </section>
 
   <!-- ============ MEUS LIFERS ============ -->

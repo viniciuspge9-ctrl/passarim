@@ -1,5 +1,5 @@
 /* Passarim — service worker (PWA com servidor) */
-const CACHE = 'passarim-v13'; // v13: botão Enviar dos comentários não ocupa mais a linha toda
+const CACHE = 'passarim-v14'; // v14: página da publicação ao clicar na foto + baixar banner 1080×1080
 const SHELL = [
   './',
   './index.html',
