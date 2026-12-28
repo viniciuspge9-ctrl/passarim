@@ -1,5 +1,5 @@
 /* Passarim — service worker (PWA com servidor) */
-const CACHE = 'passarim-v12'; // v12: nome do app passa a ser Passarim
+const CACHE = 'passarim-v13'; // v13: botão Enviar dos comentários não ocupa mais a linha toda
 const SHELL = [
   './',
   './index.html',
