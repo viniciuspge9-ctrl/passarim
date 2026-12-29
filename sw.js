@@ -1,5 +1,5 @@
 /* Passarim — service worker (PWA com servidor) */
-const CACHE = 'passarim-v15'; // v15: data do avistamento no banner (foto mantém 720px)
+const CACHE = 'passarim-v16'; // v16: rodapé do banner com o nome do fotógrafo (© Vinícius Morais)
 const SHELL = [
   './',
   './index.html',

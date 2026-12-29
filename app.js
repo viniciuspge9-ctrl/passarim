@@ -1461,10 +1461,10 @@ function drawBanner(canvas, item, img) {
   ctx.font = '34px sans-serif';
   for (const ln of locLines) { ctx.fillText(ln, PAD, y); y += 46; }
   for (const ln of dateLines) { ctx.fillText(ln, PAD, y); y += 46; }
-  // Rodapé: © @fotógrafo à esquerda, By Passarim à direita.
+  // Rodapé: © nome do fotógrafo à esquerda, By Passarim à direita.
   ctx.font = '30px sans-serif';
   ctx.fillStyle = muted;
-  ctx.fillText(postCopyright(item), PAD, H - 50);
+  ctx.fillText('© ' + authorName(item), PAD, H - 50);
   ctx.fillStyle = green;
   ctx.font = '700 30px sans-serif';
   ctx.textAlign = 'right';
