@@ -1439,34 +1439,36 @@ function drawBanner(canvas, item, img) {
   const green = dark ? '#ffffff' : '#1b5e20';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  // Linhas do bloco de informações (espécie, científico, localização).
-  ctx.font = '700 62px sans-serif';
+  // Linhas do bloco de informações (espécie, científico, localização, data do avistamento).
+  ctx.font = '700 58px sans-serif';
   const nameLines = wrapTextLines(ctx, cap(item.common_name || 'Ave'), W - PAD * 2, 2);
-  ctx.font = 'italic 40px sans-serif';
+  ctx.font = 'italic 36px sans-serif';
   const sciLines = wrapTextLines(ctx, item.sci || '', W - PAD * 2, 1);
-  ctx.font = '38px sans-serif';
-  const locLines = item.location ? wrapTextLines(ctx, '📍 ' + item.location, W - PAD * 2, 1) : [];
-  const blockH = nameLines.length * 74 + sciLines.length * 56 + locLines.length * 52;
-  const availTop = img ? PHOTO_H : 0;
-  const availBottom = H - 90;
-  let y = availTop + Math.max(0, (availBottom - availTop - blockH) / 2) + 48;
-  ctx.fillStyle = green;
-  ctx.font = '700 62px sans-serif';
-  for (const ln of nameLines) { ctx.fillText(ln, PAD, y); y += 74; }
-  ctx.fillStyle = muted;
-  ctx.font = 'italic 40px sans-serif';
-  for (const ln of sciLines) { ctx.fillText(ln, PAD, y); y += 56; }
-  ctx.fillStyle = ink;
-  ctx.font = '38px sans-serif';
-  for (const ln of locLines) { ctx.fillText(ln, PAD, y); y += 52; }
-  // Rodapé: © @fotógrafo à esquerda, By Passarim à direita.
   ctx.font = '34px sans-serif';
-  ctx.fillStyle = muted;
-  ctx.fillText(postCopyright(item), PAD, H - 56);
+  const locLines = item.location ? wrapTextLines(ctx, '📍 ' + item.location, W - PAD * 2, 1) : [];
+  const dateLines = item.sighted_on ? wrapTextLines(ctx, '📅 Avistado em ' + fmtDate(item.sighted_on), W - PAD * 2, 1) : [];
+  const blockH = nameLines.length * 66 + sciLines.length * 48 + locLines.length * 46 + dateLines.length * 46;
+  const availTop = img ? PHOTO_H : 0;
+  const availBottom = H - 84;
+  let y = availTop + Math.max(0, (availBottom - availTop - blockH) / 2) + 40;
   ctx.fillStyle = green;
-  ctx.font = '700 34px sans-serif';
+  ctx.font = '700 58px sans-serif';
+  for (const ln of nameLines) { ctx.fillText(ln, PAD, y); y += 66; }
+  ctx.fillStyle = muted;
+  ctx.font = 'italic 36px sans-serif';
+  for (const ln of sciLines) { ctx.fillText(ln, PAD, y); y += 48; }
+  ctx.fillStyle = ink;
+  ctx.font = '34px sans-serif';
+  for (const ln of locLines) { ctx.fillText(ln, PAD, y); y += 46; }
+  for (const ln of dateLines) { ctx.fillText(ln, PAD, y); y += 46; }
+  // Rodapé: © @fotógrafo à esquerda, By Passarim à direita.
+  ctx.font = '30px sans-serif';
+  ctx.fillStyle = muted;
+  ctx.fillText(postCopyright(item), PAD, H - 50);
+  ctx.fillStyle = green;
+  ctx.font = '700 30px sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText('By Passarim', W - PAD, H - 56);
+  ctx.fillText('By Passarim', W - PAD, H - 50);
   return true;
 }
 async function downloadPostBanner(item, btn) {

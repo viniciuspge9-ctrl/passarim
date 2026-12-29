@@ -1,5 +1,5 @@
 /* Passarim — service worker (PWA com servidor) */
-const CACHE = 'passarim-v14'; // v14: página da publicação ao clicar na foto + baixar banner 1080×1080
+const CACHE = 'passarim-v15'; // v15: data do avistamento no banner (foto mantém 720px)
 const SHELL = [
   './',
   './index.html',
